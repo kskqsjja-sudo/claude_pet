@@ -4,10 +4,13 @@
 操作:
   - 拖动:  按住左键拖动它到任何位置
   - 双击:  逗它开心一下
-  - 右键:  菜单 (换表情 / 说句话 / 退出)
+  - 右键:  菜单 (设置面板 / 换表情 / 放大缩小 / 说句话 / 退出)
   - Esc:   退出
 它还会按时间自动冒泡问候 (早上好 / 中午好 / 晚上好 ...)。
-零依赖, 只用 Python 自带的 tkinter。
+
+精灵本体零依赖, 只用 Python 自带的 tkinter。
+若额外装了 customtkinter, 右键还能打开一个现代风格设置面板,
+用滑块实时调整大小 (无需改 SCALE 再重启)。没装则自动降级为菜单里的放大/缩小。
 """
 
 import datetime
@@ -15,7 +18,15 @@ import math
 import random
 import tkinter as tk
 
-SCALE = 0.375            # 整体缩放 (想更小就把它调小, 例如 0.6)
+try:
+    import customtkinter as ctk
+    HAS_CTK = True
+except ImportError:                       # 没装也能跑, 只是少了设置面板
+    HAS_CTK = False
+
+SCALE = 0.375            # 整体缩放初始值 (运行时可在设置面板里改)
+MIN_SCALE = 0.15         # 缩放下限
+MAX_SCALE = 1.5          # 缩放上限
 W, H = 240, 270          # 绘制坐标系尺寸 (顶部留给说话气泡)
 VW, VH = int(W * SCALE), int(H * SCALE)   # 实际窗口/画布尺寸
 CX = W // 2              # 水平中心
@@ -66,6 +77,9 @@ class ScaledCanvas:
         self._c = canvas
         self._s = s
 
+    def set_scale(self, s):            # 运行时改缩放比例
+        self._s = s
+
     def __getattr__(self, name):       # pack / bind / delete / find_all / tag_raise ...
         return getattr(self._c, name)
 
@@ -113,6 +127,8 @@ class ClaudePet:
 
     def __init__(self, root):
         self.root = root
+        self.scale = SCALE            # 当前缩放 (设置面板可改)
+        self.panel = None             # customtkinter 设置面板引用
         self.t = 0
         self.expr = "idle"
         self.expr_timer = 90          # 多少帧后换表情
@@ -128,7 +144,7 @@ class ClaudePet:
 
         real_canvas = tk.Canvas(root, width=VW, height=VH, bg="systemTransparent",
                                 highlightthickness=0, bd=0)
-        self.canvas = ScaledCanvas(real_canvas, SCALE)
+        self.canvas = ScaledCanvas(real_canvas, self.scale)
         self.canvas.pack()
 
         # 交互
@@ -140,15 +156,43 @@ class ClaudePet:
         root.bind("<Escape>", lambda e: root.destroy())
 
         self.menu = tk.Menu(root, tearoff=0)
+        if HAS_CTK:
+            self.menu.add_command(label="设置面板 ⚙", command=self.open_settings)
+            self.menu.add_separator()
         self.menu.add_command(label="开心 ^_^", command=lambda: self.set_expr("happy", 70))
         self.menu.add_command(label="想睡 -_-", command=lambda: self.set_expr("sleepy", 120))
         self.menu.add_command(label="吓一跳 O_O", command=lambda: self.set_expr("surprised", 50))
+        self.menu.add_separator()
+        self.menu.add_command(label="放大 ＋", command=lambda: self.set_scale(self.scale * 1.15))
+        self.menu.add_command(label="缩小 －", command=lambda: self.set_scale(self.scale / 1.15))
         self.menu.add_separator()
         self.menu.add_command(label="说句话 💬", command=lambda: self.say(self.greeting()))
         self.menu.add_separator()
         self.menu.add_command(label="退出", command=root.destroy)
 
         self.loop()
+
+    # ---------- 缩放 / 设置面板 ----------
+    def set_scale(self, s):
+        """运行时整体放大缩小 (画布与窗口一起跟着变, 位置保持不动)。"""
+        s = max(MIN_SCALE, min(MAX_SCALE, s))
+        self.scale = s
+        self.canvas.set_scale(s)
+        vw, vh = int(W * s), int(H * s)
+        self.canvas.configure(width=vw, height=vh)
+        self.root.geometry(f"{vw}x{vh}+{self.root.winfo_x()}+{self.root.winfo_y()}")
+        if self.panel is not None and self.panel.winfo_exists():
+            self.panel.sync_size(s)
+
+    def open_settings(self):
+        """打开 (或聚焦) customtkinter 设置面板。"""
+        if not HAS_CTK:
+            return
+        if self.panel is not None and self.panel.winfo_exists():
+            self.panel.lift()
+            self.panel.focus_force()
+            return
+        self.panel = SettingsPanel(self)
 
     # ---------- 交互 ----------
     def _press(self, e):
@@ -385,7 +429,73 @@ class ClaudePet:
                               font=("Helvetica", 10 + dz * 3, "bold"))
 
 
+if HAS_CTK:
+
+    class SettingsPanel(ctk.CTkToplevel):
+        """现代风格设置面板: 滑块调大小 / 切表情 / 换面板主题 / 说话 / 退出。"""
+
+        THEMES = {"跟随系统": "System", "亮": "Light", "暗": "Dark"}
+
+        def __init__(self, pet):
+            super().__init__(pet.root)
+            self.pet = pet
+            self.title("claude_pet 设置")
+            self.geometry("280x400")
+            self.resizable(False, False)
+            self.attributes("-topmost", True)
+
+            ctk.CTkLabel(self, text="claude_pet ⚙",
+                         font=("PingFang SC", 20, "bold")).pack(pady=(18, 10))
+
+            # 大小滑块
+            self.size_label = ctk.CTkLabel(self, text=f"大小  {pet.scale:.2f}×")
+            self.size_label.pack()
+            self.slider = ctk.CTkSlider(self, from_=MIN_SCALE, to=MAX_SCALE,
+                                        command=self._on_size)
+            self.slider.set(pet.scale)
+            self.slider.pack(fill="x", padx=28, pady=(2, 16))
+
+            # 表情
+            ctk.CTkLabel(self, text="表情").pack()
+            row = ctk.CTkFrame(self, fg_color="transparent")
+            row.pack(pady=(2, 16))
+            for text, args in (("开心", ("happy", 70)),
+                               ("想睡", ("sleepy", 120)),
+                               ("吓一跳", ("surprised", 50))):
+                ctk.CTkButton(row, text=text, width=72,
+                              command=lambda a=args: pet.set_expr(*a)).pack(side="left", padx=4)
+
+            # 面板主题
+            ctk.CTkLabel(self, text="面板主题").pack()
+            seg = ctk.CTkSegmentedButton(self, values=list(self.THEMES),
+                                         command=self._on_theme)
+            seg.set("跟随系统")
+            seg.pack(pady=(2, 18))
+
+            ctk.CTkButton(self, text="说句话 💬",
+                          command=lambda: pet.say(pet.greeting())).pack(pady=4)
+            ctk.CTkButton(self, text="退出宠物", fg_color="#C0392B",
+                          hover_color="#A03022",
+                          command=pet.root.destroy).pack(pady=4)
+
+        def _on_size(self, value):
+            self.pet.set_scale(value)        # set_scale 会回调 sync_size 更新标签
+
+        def sync_size(self, s):
+            """大小被外部 (菜单放大/缩小) 改动时, 让滑块与标签跟上。"""
+            self.size_label.configure(text=f"大小  {s:.2f}×")
+            if abs(self.slider.get() - s) > 1e-3:
+                self.slider.set(s)
+
+        def _on_theme(self, choice):
+            ctk.set_appearance_mode(self.THEMES[choice])
+
+
 def main():
+    if HAS_CTK:
+        ctk.set_appearance_mode("System")
+        ctk.set_default_color_theme("blue")
+
     root = tk.Tk()
     root.title("Claude")
     root.overrideredirect(True)               # 无边框
